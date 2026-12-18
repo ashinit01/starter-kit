@@ -45,8 +45,18 @@ def run(job):
     # 9x16: short side is 1080 for portrait (405x720 -> 1080x1920). 720->1080: short side 1080.
     cmd = ["python", CLI, src, "--output", dst, "--output_format", "mp4",
            "--resolution", str(1080), "--dit_model", DIT, "--model_dir", MD,
-           "--batch_size", str(job.get("batch_size", 33)), "--video_backend", "ffmpeg"]
-    subprocess.run(cmd, check=True)
+           "--batch_size", str(job.get("batch_size", 9)), "--video_backend", "ffmpeg",
+           "--vae_encode_tiled", "--vae_decode_tiled",
+           "--vae_offload_device", "cpu"]
+    if os.environ.get("DIT_OFFLOAD", "0") == "1":
+        cmd += ["--dit_offload_device", "cpu"]
+    log = "/work/job.log"
+    with open(log, "w") as lf:
+        r = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT)
+    print(open(log).read()[-3000:], flush=True)
+    if r.returncode != 0:
+        s3.upload_file(log, b, f"logs/{os.path.basename(job['output'])}.log")
+        raise RuntimeError(f"upscale exit {r.returncode}")
     s3.upload_file(dst, b, job["output"])
     for f in (src, dst): os.remove(f)
 
@@ -62,6 +72,7 @@ while True:
         except Exception as e:
             print("FAILED", jid, e, flush=True)
             s3.put_object(Bucket=b, Key=f"errors/{jid}.txt", Body=str(e).encode())
+            s3.put_object(Bucket=b, Key=f"jobs/{jid}.failed", Body=str(e).encode())
             sys.exit(1)  # stop on first error; alerting watches errors/
         did = True; last_work = time.time()
     if not did and time.time() - last_work > IDLE:
