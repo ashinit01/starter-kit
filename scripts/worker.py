@@ -1,0 +1,69 @@
+"""Queue worker. One clip at a time, resumable.
+Bucket layout:  jobs/<id>.json  -> {"input":"in/x.mp4","output":"out/x.mp4","mode":"upscale_9x16"}
+                in/...  out/...  claims/<id>   (claim marker)
+Skips jobs whose output already exists, so a reclaimed spot machine only loses the current clip.
+Exits when no jobs are left for IDLE_EXIT_SEC (default 120)."""
+import os, sys, json, time, subprocess, boto3
+from botocore.exceptions import ClientError
+
+b = os.environ["R2_BUCKET"]
+s3 = boto3.client("s3", endpoint_url=os.environ["R2_ENDPOINT"],
+                  aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+IDLE = int(os.environ.get("IDLE_EXIT_SEC", "120"))
+CLAIM_TTL = int(os.environ.get("CLAIM_TTL_SEC", "1800"))
+DIT = os.environ.get("DIT_MODEL", "seedvr2_ema_3b_fp8_e4m3fn.safetensors")
+MD = os.environ.get("KIT_MODELS_DIR", "/models") + "/SEEDVR2"
+CLI = "/opt/ComfyUI/custom_nodes/ComfyUI-SeedVR2_VideoUpscaler/inference_cli.py"
+
+def exists(k):
+    try: s3.head_object(Bucket=b, Key=k); return True
+    except ClientError: return False
+
+def list_jobs():
+    out = []
+    p = s3.get_paginator("list_objects_v2")
+    for pg in p.paginate(Bucket=b, Prefix="jobs/"):
+        out += [o["Key"] for o in pg.get("Contents", []) if o["Key"].endswith(".json")]
+    return sorted(out)
+
+def claim(jid):
+    k = f"claims/{jid}"
+    try:
+        age = time.time() - s3.head_object(Bucket=b, Key=k)["LastModified"].timestamp()
+        if age < CLAIM_TTL: return False
+    except ClientError: pass
+    s3.put_object(Bucket=b, Key=k, Body=os.uname().nodename.encode())
+    return True
+
+def run(job):
+    os.makedirs("/work", exist_ok=True)
+    src, dst = "/work/in.mp4", "/work/out.mp4"
+    s3.download_file(b, job["input"], src)
+    mode = job.get("mode", "upscale_9x16")
+    res = job.get("resolution", 1920 if mode == "upscale_9x16" else 1080)
+    # 9x16: short side is 1080 for portrait (405x720 -> 1080x1920). 720->1080: short side 1080.
+    cmd = ["python", CLI, src, "--output", dst, "--output_format", "mp4",
+           "--resolution", str(1080), "--dit_model", DIT, "--model_dir", MD,
+           "--batch_size", str(job.get("batch_size", 33)), "--video_backend", "ffmpeg"]
+    subprocess.run(cmd, check=True)
+    s3.upload_file(dst, b, job["output"])
+    for f in (src, dst): os.remove(f)
+
+last_work = time.time()
+while True:
+    did = False
+    for k in list_jobs():
+        jid = os.path.basename(k)[:-5]
+        job = json.loads(s3.get_object(Bucket=b, Key=k)["Body"].read())
+        if exists(job["output"]) or not claim(jid): continue
+        print("job", jid, flush=True)
+        try: run(job)
+        except Exception as e:
+            print("FAILED", jid, e, flush=True)
+            s3.put_object(Bucket=b, Key=f"errors/{jid}.txt", Body=str(e).encode())
+            sys.exit(1)  # stop on first error; alerting watches errors/
+        did = True; last_work = time.time()
+    if not did and time.time() - last_work > IDLE:
+        print("queue empty, exiting"); break
+    if not did: time.sleep(10)
