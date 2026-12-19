@@ -10,6 +10,7 @@ b = os.environ["R2_BUCKET"]
 s3 = boto3.client("s3", endpoint_url=os.environ["R2_ENDPOINT"],
                   aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
                   aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+PFX = os.environ.get("QUEUE_PREFIX", "jobs/")   # per-batch queue: jobs16/ etc, so batches never share workers
 IDLE = int(os.environ.get("IDLE_EXIT_SEC", "120"))
 CLAIM_TTL = int(os.environ.get("CLAIM_TTL_SEC", "1800"))
 DIT = os.environ.get("DIT_MODEL", "seedvr2_ema_3b_fp8_e4m3fn.safetensors")
@@ -23,7 +24,7 @@ def exists(k):
 def list_jobs():
     out = []
     p = s3.get_paginator("list_objects_v2")
-    for pg in p.paginate(Bucket=b, Prefix="jobs/"):
+    for pg in p.paginate(Bucket=b, Prefix=PFX):
         out += [o["Key"] for o in pg.get("Contents", []) if o["Key"].endswith(".json")]
     return sorted(out)
 
@@ -80,7 +81,7 @@ while True:
         except Exception as e:
             print("FAILED", jid, e, flush=True)
             s3.put_object(Bucket=b, Key=f"errors/{jid}.txt", Body=str(e).encode())
-            s3.put_object(Bucket=b, Key=f"jobs/{jid}.failed", Body=str(e).encode())
+            s3.put_object(Bucket=b, Key=f"{PFX}{jid}.failed", Body=str(e).encode())
             sys.exit(1)  # stop on first error; alerting watches errors/
         did = True; last_work = time.time()
     if not did and time.time() - last_work > IDLE:
