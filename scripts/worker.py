@@ -74,20 +74,67 @@ def run(job):
     s3.upload_file(dst, b, job["output"])
     for f in (src, dst): os.remove(f)
 
+CHUNK = int(os.environ.get("CHUNK", "8"))   # 16:9 jobs: model loaded once per chunk (directory mode + cache flags)
+
+def finish16(jid, job, src, raw):
+    dst = f"/work/{jid}.final.mp4"
+    W, H = 1920, 1080
+    vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", raw, "-i", src, "-map", "0:v:0", "-map", "1:a:0?", "-vf", vf,
+                    "-c:v", "libx264", "-crf", str(job.get("crf", os.environ.get("LONG_CRF", "20"))),
+                    "-maxrate", job.get("maxrate", os.environ.get("LONG_MAXRATE", "2500k")),
+                    "-bufsize", job.get("bufsize", os.environ.get("LONG_BUFSIZE", "5000k")),
+                    "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", dst], check=True)
+    s3.upload_file(dst, b, job["output"]); os.remove(dst)
+
+def run_chunk(items):  # items: [(jid, job)] all upscale_16x9
+    import shutil, glob
+    shutil.rmtree("/work/ci", ignore_errors=True); shutil.rmtree("/work/co", ignore_errors=True)
+    os.makedirs("/work/ci"); os.makedirs("/work/co")
+    for jid, job in items: s3.download_file(b, job["input"], f"/work/ci/{jid}.mp4")
+    cmd = ["python", CLI, "/work/ci", "--output", "/work/co", "--output_format", "mp4",
+           "--resolution", "1080", "--dit_model", DIT, "--model_dir", MD,
+           "--batch_size", str(items[0][1].get("batch_size", 9)), "--video_backend", "ffmpeg",
+           "--vae_encode_tiled", "--vae_decode_tiled", "--cache_dit", "--cache_vae",
+           "--dit_offload_device", "cpu", "--vae_offload_device", "cpu"]
+    with open("/work/job.log", "w") as lf:
+        r = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT)
+    print(open("/work/job.log").read()[-3000:], flush=True)
+    if r.returncode != 0:
+        s3.upload_file("/work/job.log", b, f"logs/chunk_{items[0][0]}.log")
+        raise RuntimeError(f"upscale exit {r.returncode}")
+    for jid, job in items:
+        outs = sorted(glob.glob(f"/work/co/{jid}*.mp4"))
+        if not outs: raise RuntimeError(f"no output for {jid}")
+        finish16(jid, job, f"/work/ci/{jid}.mp4", outs[0])
+        print("done", jid, flush=True)
+    shutil.rmtree("/work/ci", ignore_errors=True); shutil.rmtree("/work/co", ignore_errors=True)
+
+def fail(jid, e):
+    print("FAILED", jid, e, flush=True)
+    s3.put_object(Bucket=b, Key=f"errors/{jid}.txt", Body=str(e).encode())
+    s3.put_object(Bucket=b, Key=f"{PFX}{jid}.failed", Body=str(e).encode())
+    sys.exit(1)
+
 last_work = time.time()
 while True:
-    did = False
+    did = False; batch = []
     for k in list_jobs():
         jid = os.path.basename(k)[:-5]
         job = json.loads(s3.get_object(Bucket=b, Key=k)["Body"].read())
         if exists(job["output"]) or not claim(jid): continue
+        if job.get("mode") == "upscale_16x9" and CHUNK > 1:
+            batch.append((jid, job))
+            if len(batch) >= CHUNK: break
+            continue
         print("job", jid, flush=True)
         try: run(job)
-        except Exception as e:
-            print("FAILED", jid, e, flush=True)
-            s3.put_object(Bucket=b, Key=f"errors/{jid}.txt", Body=str(e).encode())
-            s3.put_object(Bucket=b, Key=f"{PFX}{jid}.failed", Body=str(e).encode())
-            sys.exit(1)  # stop on first error; alerting watches errors/
+        except Exception as e: fail(jid, e)
+        did = True; last_work = time.time()
+    if batch:
+        print("chunk", [j for j, _ in batch], flush=True)
+        try: run_chunk(batch)
+        except Exception as e: fail(batch[0][0], e)
         did = True; last_work = time.time()
     if not did and time.time() - last_work > IDLE:
         print("queue empty, exiting"); break
