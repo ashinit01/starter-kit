@@ -4,6 +4,8 @@ import os, shutil
 from huggingface_hub import hf_hub_download
 d = os.environ.get("KIT_MODELS_DIR", "/models"); tok = os.environ.get("HF_TOKEN") or None
 task = os.environ.get("KIT_TASK", "seedvr2")
+import progress
+os.environ.setdefault("TOTAL_GB", {"ltx": "37", "qwen": "31", "seedvr2": "5"}.get(task, "37")); progress.STATE["total_gb"] = float(os.environ["TOTAL_GB"]); progress.watch_download()
 def get(repo, f, sub):
     os.makedirs(f"{d}/{sub}", exist_ok=True)
     p = hf_hub_download(repo, f, local_dir="/models/_dl", token=tok)
@@ -24,4 +26,4 @@ elif task == "ltx":
                    ("latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", "latent_upscale_models")]:
         get("Lightricks/LTX-2.5", f, sub)
 shutil.rmtree("/models/_dl", ignore_errors=True)
-print("models ready", task)
+progress.put(phase="loading"); print("models ready", task)

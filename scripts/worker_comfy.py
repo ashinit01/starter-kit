@@ -80,23 +80,24 @@ def fail(jid, e):
     try: s3.upload_file("/work/comfy.log", b, f"logs/{jid}.comfy.log")
     except Exception: pass
     sys.exit(1)
-os.makedirs("/work", exist_ok=True); T_BOOT = time.time()
-start_comfy(); print(f"STARTUP comfy_ready_sec={time.time()-T_BOOT:.0f}", flush=True)
+import progress
+os.makedirs("/work", exist_ok=True); T_BOOT = time.time(); progress.put(phase="loading")
+start_comfy(); progress.put(phase="idle"); print(f"STARTUP comfy_ready_sec={time.time()-T_BOOT:.0f}", flush=True)
 last = time.time(); first = True
 while True:
     did = False
     for k in jobs():
         jid = os.path.basename(k)[:-5]; job = json.loads(s3.get_object(Bucket=b, Key=k)["Body"].read())
         if job.get("mode") != MODES[TASK] or exists(job["output"]) or not claim(jid): continue
-        print("job", jid, flush=True); t0 = time.time()
+        print("job", jid, flush=True); t0 = time.time(); progress.put(phase="rendering", job=jid)
         try:
             outs = (do_qwen if TASK == "qwen" else do_ltx)(jid, job); fs = files_of(outs)
             if not fs: raise RuntimeError("no output file from comfy")
             t_run = time.time() - t0
             s3.upload_file(fs[0], b, job["output"])
             s3.put_object(Bucket=b, Key=f"timings/{jid}.json", Body=json.dumps(dict(task=TASK, run_sec=round(t_run, 1), first_job=first, size=os.path.getsize(fs[0]), node=os.uname().nodename, up_sec=round(time.time()-T_BOOT))).encode())
-            print(f"done {jid} run_sec={t_run:.1f}", flush=True); first = False
+            print(f"done {jid} run_sec={t_run:.1f}", flush=True); first = False; progress.put(phase="idle", done=progress.STATE["done"] + 1)
         except Exception as e: fail(jid, e)
         did = True; last = time.time()
-    if not did and time.time() - last > IDLE: print("queue empty, exiting"); break
+    if not did and time.time() - last > IDLE: progress.put(phase="exited"); print("queue empty, exiting"); break
     if not did: time.sleep(5)
