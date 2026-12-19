@@ -8,7 +8,7 @@ def _c():
     return _s3
 def put(**kw):
     STATE.update(kw); STATE["t"] = time.time(); STATE["since_start_sec"] = round(time.time() - STATE["t0"])
-    try: _c().put_object(Bucket=os.environ["R2_BUCKET"], Key=f"progress/{NODE}.json", Body=json.dumps(dict(STATE, node=NODE, task=os.environ.get("KIT_TASK"))).encode())
+    try: _c().put_object(Bucket=os.environ["R2_BUCKET"], Key=f"progress/{NODE}.json", Body=json.dumps(dict(STATE, node=NODE, machine=os.environ.get("SALAD_MACHINE_ID"), task=os.environ.get("KIT_TASK"))).encode())
     except Exception: pass
 def _du(d):
     try: return int(subprocess.run(["du", "-sb", d], capture_output=True, text=True).stdout.split()[0])
