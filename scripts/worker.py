@@ -62,10 +62,10 @@ def run(job):
         W, H = (1080, 1920) if mode == "upscale_9x16" else (1920, 1080)
         fin = "/work/final.mp4"
         vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
-        if mode == "upscale_16x9":  # long parts: ~3-4 Mbps (CRF capped); audio copied from the input if it has any
+        if mode == "upscale_16x9":  # long parts: 2.5 Mbps cap (job/env settable); audio copied from the input if it has any
             cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-i", src, "-map", "0:v:0", "-map", "1:a:0?", "-vf", vf,
-                   "-c:v", "libx264", "-crf", str(job.get("crf", 21)), "-maxrate", job.get("maxrate", "4M"),
-                   "-bufsize", job.get("bufsize", "8M"), "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", fin]
+                   "-c:v", "libx264", "-crf", str(job.get("crf", os.environ.get("LONG_CRF", "20"))), "-maxrate", job.get("maxrate", os.environ.get("LONG_MAXRATE", "2500k")),
+                   "-bufsize", job.get("bufsize", os.environ.get("LONG_BUFSIZE", "5000k")), "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", fin]
         else:
             cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-vf", vf, "-c:v", "libx264", "-crf", "14",
                    "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", fin]
