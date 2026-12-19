@@ -61,10 +61,15 @@ def run(job):
     if mode in ("upscale_9x16", "upscale_16x9"):  # SeedVR2 keeps aspect (e.g. 1080x1914); force exact size
         W, H = (1080, 1920) if mode == "upscale_9x16" else (1920, 1080)
         fin = "/work/final.mp4"
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-vf",
-                        f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1",
-                        "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p",
-                        "-c:a", "copy", fin], check=True)
+        vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+        if mode == "upscale_16x9":  # long parts: ~3-4 Mbps (CRF capped); audio copied from the input if it has any
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-i", src, "-map", "0:v:0", "-map", "1:a:0?", "-vf", vf,
+                   "-c:v", "libx264", "-crf", str(job.get("crf", 21)), "-maxrate", job.get("maxrate", "4M"),
+                   "-bufsize", job.get("bufsize", "8M"), "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", fin]
+        else:
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-vf", vf, "-c:v", "libx264", "-crf", "14",
+                   "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", fin]
+        subprocess.run(cmd, check=True)
         os.replace(fin, dst)
     s3.upload_file(dst, b, job["output"])
     for f in (src, dst): os.remove(f)
