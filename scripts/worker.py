@@ -57,10 +57,11 @@ def run(job):
     if r.returncode != 0:
         s3.upload_file(log, b, f"logs/{os.path.basename(job['output'])}.log")
         raise RuntimeError(f"upscale exit {r.returncode}")
-    if mode == "upscale_9x16":  # SeedVR2 keeps aspect (e.g. 1080x1914); force exact 1080x1920
+    if mode in ("upscale_9x16", "upscale_16x9"):  # SeedVR2 keeps aspect (e.g. 1080x1914); force exact size
+        W, H = (1080, 1920) if mode == "upscale_9x16" else (1920, 1080)
         fin = "/work/final.mp4"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", dst, "-vf",
-                        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1",
+                        f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1",
                         "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p",
                         "-c:a", "copy", fin], check=True)
         os.replace(fin, dst)
