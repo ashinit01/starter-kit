@@ -127,7 +127,11 @@ while True:
     OUTS = listkeys("out/")
     for k in jobs():
         jid = os.path.basename(k)[:-5]
-        if k not in JC: JC[k] = json.loads(s3.get_object(Bucket=b, Key=k)["Body"].read())
+        if k not in JC:
+            try: JC[k] = json.loads(s3.get_object(Bucket=b, Key=k)["Body"].read())
+            except Exception as e:  # 2026-12-21: the driver deletes finished/re-rolled job files; a job listed a moment ago can be gone. Skip it, never crash the node.
+                if "NoSuchKey" in str(e) or "404" in str(e): continue
+                raise
         job = JC[k]
         if job.get("mode") != MODES[TASK] or job["output"] in OUTS: continue
         if TASK in ("ltxi", "ltxa", "ltx") and job["image"] not in OUTS and not exists(job["image"]): continue
